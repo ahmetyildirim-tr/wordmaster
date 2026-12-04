@@ -98,10 +98,11 @@ if(!cfg?.apiKey||!cfg?.projectId){
           }
           window.vocaReady=true;
           document.getElementById('cloudState').textContent=vocaT("Kişisel listelerin ve çalışma geçmişin bulutta saklanır.");
-          say(vocaT("Hesap verileri yüklendi."));window.vocaRefreshSharing?.();
+          say(vocaT("Hesap verileri yüklendi."));window.vocaRefreshSharing?.();window.wordmasterCommunityRefreshOwn?.();
         }catch(e){if(token!==generation)return;say(vocaT("Hesap verileri yüklenemedi: ")+(e.code||e.message)+vocaT(". Düzenleme kapalı."));}
       }else{
         window.vocaRefreshSharing?.();
+        window.wordmasterCommunityRefreshOwn?.();
         account.innerHTML=("<label class=\"field\"><span>"+vocaT("E-posta")+"</span><input id=\"communityEmail\" type=\"email\" autocomplete=\"email\"></label><label class=\"field\"><span>"+vocaT("Şifre")+"</span><input id=\"communityPassword\" type=\"password\" autocomplete=\"current-password\"></label><div class=\"row\"><button class=\"btn small\" id=\"communityLogin\">"+vocaT("Giriş yap")+"</button><button class=\"btn alt small\" id=\"communitySignup\">"+vocaT("Hesap oluştur")+"</button></div>");
         const credentials=()=>[document.getElementById('communityEmail').value.trim(),document.getElementById('communityPassword').value];
         document.getElementById('communityLogin').onclick=async()=>{try{await signInWithEmailAndPassword(auth,...credentials())}catch(e){say(vocaT("Giriş başarısız: ")+e.code)}};
@@ -109,7 +110,43 @@ if(!cfg?.apiKey||!cfg?.projectId){
       }
     });
     const publicCollection=collection(store,'publicLists');
-    const render=()=>{const q=document.getElementById('communitySearch').value.trim().toLocaleLowerCase('tr-TR');const filtered=items.filter(x=>(x.title+' '+x.category+' '+x.words.map(w=>w.en+' '+w.tr).join(' ')).toLocaleLowerCase('tr-TR').includes(q));results.innerHTML=filtered.length?filtered.map(x=>'<div class="item"><strong>'+esc(x.title)+'</strong><div class="muted">'+esc(x.category)+' · '+vocaWordCount(x.words.length)+' · '+esc(x.authorName||vocaT("Topluluk üyesi"))+'</div><div class="row" style="margin-top:10px"><button class="btn alt small" data-preview="'+esc(x.id)+("\">"+vocaT("Önizle")+"</button><button class=\"btn alt small\" data-study=\"")+esc(x.id)+("\">"+vocaT("Çalış")+"</button><button class=\"btn small\" data-copy=\"")+esc(x.id)+("\">"+vocaT("Listelerime ekle")+"</button></div></div>")).join(''):("<div class=\"empty\">"+vocaT("Eşleşen paylaşım bulunamadı.")+"</div>");results.querySelectorAll('[data-preview]').forEach(b=>b.onclick=()=>{const x=items.find(v=>v.id===b.dataset.preview);if(x)window.vocaOpenPublicDetail(x)});results.querySelectorAll('[data-study]').forEach(b=>b.onclick=()=>{const x=items.find(v=>v.id===b.dataset.study);if(x)window.vocaStartPublicStudy(x)});results.querySelectorAll('[data-copy]').forEach(b=>b.onclick=()=>{const x=items.find(v=>v.id===b.dataset.copy);if(!x)return;if(!current||!window.vocaReady){say(vocaT("Listeyi kendine eklemek için giriş yapıp verilerinin yüklenmesini beklemelisin."));account.scrollIntoView({behavior:'smooth'});return}const db=window.wordmasterCommunityDb();const c={id:crypto.randomUUID(),name:x.category||'Topluluk'};const l={id:crypto.randomUUID(),categoryId:c.id,name:x.title};db.categories.unshift(c);db.lists.push(l);let added=0;for(const w of x.words){let existing=db.words.find(v=>v.en.trim().toLocaleLowerCase('en')===w.en.trim().toLocaleLowerCase('en')&&v.tr===w.tr&&v.example===w.example);if(existing){if(!existing.listIds.includes(l.id))existing.listIds.push(l.id)}else{db.words.push({id:crypto.randomUUID(),en:w.en,tr:w.tr,example:w.example||'',listIds:[l.id],srs:{reps:0,interval:0,ease:2.5,due:new Date().toLocaleDateString('en-CA'),misses:0}});added++}}window.wordmasterCommunitySave();window.wordmasterCommunityRefreshOwn?.();say(vocaT("Liste kopyalandı: ")+x.title+' · '+added+vocaT(" yeni kelime. Kopyan bağımsızdır."));})};
+    const compareNames = (a, b) => a.localeCompare(b, 'tr', {numeric:true, sensitivity:'base'});
+    const categoryKey = name => name.trim().toLocaleLowerCase('tr');
+    function render() {
+      const queryText = document.getElementById('communitySearch').value.trim().toLocaleLowerCase('tr');
+      const personalOrder = new Map();
+      for (const [index, category] of window.wordmasterCommunityDb().categories.entries()) {
+        const key = categoryKey(category.name);
+        if (!personalOrder.has(key)) personalOrder.set(key, index);
+      }
+      const groups = new Map();
+      for (const item of items) {
+        const category = item.category || vocaT('Genel');
+        const key = categoryKey(category);
+        if (!groups.has(key)) groups.set(key, {category, key, newest:0, lists:[]});
+        const group = groups.get(key);
+        group.newest = Math.max(group.newest, item.createdAt?.toMillis?.() ?? 0);
+        const searchable = [item.title, category, ...item.words.flatMap(word => [word.en, word.tr])].join(' ');
+        if (searchable.toLocaleLowerCase('tr').includes(queryText)) group.lists.push(item);
+      }
+      const orderedGroups = [...groups.values()].filter(group => group.lists.length).sort((a, b) => {
+        const rankA = personalOrder.get(a.key) ?? Number.MAX_SAFE_INTEGER;
+        const rankB = personalOrder.get(b.key) ?? Number.MAX_SAFE_INTEGER;
+        return rankA - rankB || b.newest - a.newest || compareNames(a.category, b.category);
+      });
+      results.innerHTML = orderedGroups.length ? orderedGroups.map(group => `<section class="item voca-group">
+        <h3 class="voca-category-name" style="margin:0 0 10px">${esc(group.category)}</h3>
+        ${group.lists.sort((a, b) => compareNames(a.title, b.title)).map(item => `<div class="item">
+          <strong>${esc(item.title)}</strong>
+          <div class="muted">${vocaWordCount(item.words.length)} · ${esc(item.authorName || vocaT('Topluluk üyesi'))}</div>
+          <div class="row" style="margin-top:10px">
+            <button class="btn alt small" data-preview="${esc(item.id)}">${vocaT('Önizle')}</button>
+            <button class="btn alt small" data-study="${esc(item.id)}">${vocaT('Çalış')}</button>
+            <button class="btn small" data-copy="${esc(item.id)}">${vocaT('Listelerime ekle')}</button>
+          </div>
+        </div>`).join('')}
+      </section>`).join('') : `<div class="empty">${vocaT('Eşleşen paylaşım bulunamadı.')}</div>`;
+      results.querySelectorAll('[data-preview]').forEach(b=>b.onclick=()=>{const x=items.find(v=>v.id===b.dataset.preview);if(x)window.vocaOpenPublicDetail(x)});results.querySelectorAll('[data-study]').forEach(b=>b.onclick=()=>{const x=items.find(v=>v.id===b.dataset.study);if(x)window.vocaStartPublicStudy(x)});results.querySelectorAll('[data-copy]').forEach(b=>b.onclick=()=>{const x=items.find(v=>v.id===b.dataset.copy);if(!x)return;if(!current||!window.vocaReady){say(vocaT("Listeyi kendine eklemek için giriş yapıp verilerinin yüklenmesini beklemelisin."));account.scrollIntoView({behavior:'smooth'});return}const db=window.wordmasterCommunityDb();const c={id:crypto.randomUUID(),name:x.category||'Topluluk'};const l={id:crypto.randomUUID(),categoryId:c.id,name:x.title};db.categories.unshift(c);db.lists.push(l);let added=0;for(const w of x.words){let existing=db.words.find(v=>v.en.trim().toLocaleLowerCase('en')===w.en.trim().toLocaleLowerCase('en')&&v.tr===w.tr&&v.example===w.example);if(existing){if(!existing.listIds.includes(l.id))existing.listIds.push(l.id)}else{db.words.push({id:crypto.randomUUID(),en:w.en,tr:w.tr,example:w.example||'',listIds:[l.id],srs:{reps:0,interval:0,ease:2.5,due:new Date().toLocaleDateString('en-CA'),misses:0}});added++}}window.wordmasterCommunitySave();window.wordmasterCommunityRefreshOwn?.();say(vocaT("Liste kopyalandı: ")+x.title+' · '+added+vocaT(" yeni kelime. Kopyan bağımsızdır."));})};
     const moreBtn=document.createElement('button');moreBtn.className='btn alt';moreBtn.textContent=vocaT("Daha fazla liste yükle");moreBtn.style.cssText='display:block;margin:16px auto 22px';results.insertAdjacentElement('afterend',moreBtn);
     async function load(next=false){if(publicLoading)return;publicLoading=true;moreBtn.disabled=true;say(next?vocaT("Yeni listeler yükleniyor..."):vocaT("Listeler yükleniyor..."));try{const snap=await getDocs(next&&lastPublicDoc?query(publicCollection,startAfter(lastPublicDoc),limit(100)):query(publicCollection,limit(100)));if(!next)items=[];if(snap.docs.length)lastPublicDoc=snap.docs[snap.docs.length-1];morePublic=snap.docs.length===100;const existing=new Set(items.map(x=>x.id));for(const d of snap.docs){const item={id:d.id,...d.data()};if(Array.isArray(item.words)&&!existing.has(item.id)){items.push(item);existing.add(item.id)}}render();window.vocaRefreshSharing?.();say(items.length+vocaT(" topluluk listesi yüklendi")+(morePublic?vocaT(" · Daha fazla liste olabilir."):'.'));moreBtn.style.display=morePublic?'block':'none'}catch(e){say(vocaT("Listeler yüklenemedi: ")+(e.code||e.message));moreBtn.style.display='block'}finally{publicLoading=false;moreBtn.disabled=false}}
     moreBtn.onclick=()=>load(true);
@@ -201,7 +238,7 @@ if(!cfg?.apiKey||!cfg?.projectId){
         }
       }
     };
-    window.wordmasterCommunityRefreshOwn=()=>{const db=window.wordmasterCommunityDb();document.getElementById('communityOwnList').innerHTML=db.lists.map(l=>'<option value="'+esc(l.id)+'">'+esc(db.categories.find(c=>c.id===l.categoryId)?.name||'')+' / '+esc(l.name)+'</option>').join('')};
+    window.wordmasterCommunityRefreshOwn=()=>{const db=window.wordmasterCommunityDb();document.getElementById('communityOwnList').innerHTML=db.lists.map(l=>'<option value="'+esc(l.id)+'">'+esc(db.categories.find(c=>c.id===l.categoryId)?.name||'')+' / '+esc(l.name)+'</option>').join('');render()};
     window.wordmasterCommunityRefreshOwn();load();
   }catch(e){say(vocaT("Topluluk hizmeti başlatılamadı: ")+e.message)}
 }
