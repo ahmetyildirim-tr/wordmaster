@@ -110,33 +110,44 @@ if(!cfg?.apiKey||!cfg?.projectId){
       }
     });
     const publicCollection=collection(store,'publicLists');
-    const compareNames = (a, b) => a.localeCompare(b, 'tr', {numeric:true, sensitivity:'base'});
-    const categoryKey = name => name.trim().toLocaleLowerCase('tr');
+    function categoryKey(name) {
+      const normalized = name.normalize('NFKC').trim().replace(/\s+/g, ' ');
+      return normalized.toLocaleLowerCase(/[^\x00-\x7F]/.test(normalized) ? 'tr' : 'en');
+    }
     function render() {
       const queryText = document.getElementById('communitySearch').value.trim().toLocaleLowerCase('tr');
+      const db = window.wordmasterCommunityDb();
+      const categoryById = new Map(db.categories.map(category => [category.id, category]));
+      const localListById = new Map(db.lists.map(list => [list.id, list]));
       const personalOrder = new Map();
-      for (const [index, category] of window.wordmasterCommunityDb().categories.entries()) {
+      const personalNames = new Map();
+      for (const [index, category] of db.categories.entries()) {
         const key = categoryKey(category.name);
-        if (!personalOrder.has(key)) personalOrder.set(key, index);
+        if (!personalOrder.has(key)) {
+          personalOrder.set(key, index);
+          personalNames.set(key, category.name);
+        }
       }
       const groups = new Map();
       for (const item of items) {
-        const category = item.category || vocaT('Genel');
+        const ownList = current && item.ownerUid === current.uid && localListById.get(item.localListId);
+        const localCategory = ownList && categoryById.get(ownList.categoryId);
+        const category = localCategory?.name || item.category || vocaT('Genel');
         const key = categoryKey(category);
-        if (!groups.has(key)) groups.set(key, {category, key, newest:0, lists:[]});
+        if (!groups.has(key)) groups.set(key, {category:personalNames.get(key) || category, key, newest:0, lists:[]});
         const group = groups.get(key);
         group.newest = Math.max(group.newest, item.createdAt?.toMillis?.() ?? 0);
-        const searchable = [item.title, category, ...item.words.flatMap(word => [word.en, word.tr])].join(' ');
+        const searchable = [item.title, group.category, ...item.words.flatMap(word => [word.en, word.tr])].join(' ');
         if (searchable.toLocaleLowerCase('tr').includes(queryText)) group.lists.push(item);
       }
       const orderedGroups = [...groups.values()].filter(group => group.lists.length).sort((a, b) => {
         const rankA = personalOrder.get(a.key) ?? Number.MAX_SAFE_INTEGER;
         const rankB = personalOrder.get(b.key) ?? Number.MAX_SAFE_INTEGER;
-        return rankA - rankB || b.newest - a.newest || compareNames(a.category, b.category);
+        return rankA - rankB || b.newest - a.newest || compareVocaNames(a.category, b.category);
       });
       results.innerHTML = orderedGroups.length ? orderedGroups.map(group => `<section class="item voca-group">
         <h3 class="voca-category-name" style="margin:0 0 10px">${esc(group.category)}</h3>
-        ${group.lists.sort((a, b) => compareNames(a.title, b.title)).map(item => `<div class="item">
+        ${group.lists.sort((a, b) => compareVocaNames(a.title, b.title)).map(item => `<div class="item">
           <strong>${esc(item.title)}</strong>
           <div class="muted">${vocaWordCount(item.words.length)} · ${esc(item.authorName || vocaT('Topluluk üyesi'))}</div>
           <div class="row" style="margin-top:10px">
@@ -199,7 +210,10 @@ if(!cfg?.apiKey||!cfg?.projectId){
       box.replaceChildren();
       if(!current||!window.vocaReady){box.textContent=vocaT("Tek tek paylaşım kutularını görmek için giriş yapıp listelerinin yüklenmesini bekle.");return}
       if(!db.lists.length){box.textContent=vocaT("Henüz kişisel listen yok.");return}
-      for(const l of db.lists){
+      const categoryIds = new Set(db.categories.map(category => category.id));
+      const orderedLists = db.categories.flatMap(category => orderedVocaLists(category.id));
+      orderedLists.push(...db.lists.filter(list => !categoryIds.has(list.categoryId)));
+      for(const l of orderedLists){
         const c=db.categories.find(v=>v.id===l.categoryId);
         const match=ownedPublications().find(x=>x.localListId===l.id);
         const row=document.createElement('label');row.className='item row between';row.style.display='flex';row.style.alignItems='center';row.style.margin='10px 0';
