@@ -1,7 +1,7 @@
 {
   "name": "VocaList",
   "short_name": "VocaList",
-  "description": "İngilizce kelime öğrenme, listeler ve akıllı tekrar",
+  "description": "English vocabulary practice, word lists, and spaced repetition",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
